@@ -50,6 +50,10 @@
             if (ch === "\\") {
                 var j = i + 1;
                 var name = "";
+                if (j >= source.length) {
+                    i += 1;                       // stray trailing backslash
+                    continue;
+                }
                 if (/[a-zA-Z]/.test(source.charAt(j))) {
                     while (j < source.length && /[a-zA-Z]/.test(source.charAt(j))) {
                         name += source.charAt(j);
@@ -133,6 +137,9 @@
         }
 
         function command(name) {
+            if (name === "\\" || name === "\\\\" || name === "hline" || name === "cline" || name === "noalign") {
+                return " ";                            // row separator / rule
+            }
             if (name === "frac" || name === "dfrac" || name === "tfrac") {
                 var numerator = readArgument();
                 var denominator = readArgument();
@@ -289,14 +296,14 @@
                 if (token) {
                     if (token[1].toLowerCase() === "figura") {
                         if (figureQueue.length) {
-                            fragment.appendChild(figureNode(figureQueue.shift()));
+                            fragment.appendChild(floatFigure(figureNode(figureQueue.shift())));
                         }
                     } else {
                         fragment.appendChild(tabBadge());
                     }
                     return;
                 }
-                fragment.appendChild(document.createTextNode(piece));
+                appendSpanText(fragment, piece);
             });
         });
     }
@@ -390,24 +397,31 @@
         return { colspan: colspan, rowspan: rowspan, text: rest };
     }
 
-    function buildTabular(body, spec) {
+    function buildTabular(body, spec, colors) {
         var table = document.createElement("table");
         table.className = "tex-tabular";
+        if (colors && colors.header && table.style.setProperty)
+            table.style.setProperty("--tab-head", colors.header);
+        if (colors && colors.body && table.style.setProperty)
+            table.style.setProperty("--tab-body", colors.body);
         var aligns = [];
         (spec || "").replace(/[lcr]/g, function (ch) { aligns.push(ch); });
         var rows = body.replace(/\\cline\{[^}]*\}/g, "").split(/\\\\/);
         var spanned = [];
+        var rowIdx = 0;
         rows.forEach(function (row) {
             if (!row.trim()) return;
             var tr = document.createElement("tr");
+            if (colors && colors.header && rowIdx === 0) tr.style.backgroundColor = colors.header;
+            else if (colors && colors.body) tr.style.backgroundColor = colors.body;
+            rowIdx += 1;
             var cells = row.split("&");
             var lead = 0;
             while (spanned[lead] > 0) lead += 1;
-            // rows of a row-spanning cell repeat a placeholder empty cell first
-            while (lead > 0 && cells.length > lead && cells[0].trim() === "") {
-                cells.shift();
-                break;
-            }
+            // a row continuing n row-spans repeats n placeholder empty cells first
+            var drop = 0;
+            while (drop < lead && drop < cells.length - 1 && cells[drop].trim() === "") drop += 1;
+            if (drop) cells = cells.slice(drop);
             var col = lead;
             cells.forEach(function (cell, i) {
                 var trimmed = cell.trim();
@@ -453,6 +467,16 @@
     }
 
     var figureQueue = [];        // figure paths still to be placed, in order
+    var figureFloat = false;     // next figure floats beside the following table
+
+    function floatFigure(node) {
+        // the printed page puts this figure beside the table that follows it
+        if (figureFloat) {
+            node.className += " tex-figure-right";
+            figureFloat = false;
+        }
+        return node;
+    }
 
     function figureNode(src, caption) {
         var wrapper = document.createElement("span");
@@ -480,14 +504,41 @@
                     // no figure left for this marker: place nothing rather than
                     // an empty badge (one crop can hold two printed graphs)
                     if (!figureQueue.length) return;
-                    container.appendChild(figureNode(figureQueue.shift()));
+                    container.appendChild(floatFigure(figureNode(figureQueue.shift())));
                 } else {
                     container.appendChild(tabBadge());
                 }
                 return;
             }
-            container.appendChild(document.createTextNode(piece));
+            appendSpanText(container,
+                piece.replace(/\\([%$&#_{}])/g, "$1"));
         });
+    }
+
+    function appendSpanText(container, text) {
+        // plain prose may still carry inline style commands (	extbf,
+        // \emph, 	ext): render them as styled text instead of raw markup
+        var re = /\\(?:textbf|emph|text|textrm|mathrm)\{([^{}]*)\}/g;
+        var last = 0, m;
+        while ((m = re.exec(text))) {
+            if (m.index > last) {
+                container.appendChild(document.createTextNode(text.slice(last, m.index)));
+            }
+            var styled = document.createElement("span");
+            if (m[0].charAt(1) === "t" && m[0].indexOf("\\textbf") === 0) {
+                styled.className = "tex-bold";
+            } else if (m[0].indexOf("\\emph") === 0) {
+                styled.className = "tex-emph";
+            } else {
+                styled.className = "tex-text";
+            }
+            styled.textContent = m[1];
+            container.appendChild(styled);
+            last = m.index + m[0].length;
+        }
+        if (last < text.length) {
+            container.appendChild(document.createTextNode(text.slice(last)));
+        }
     }
 
     function renderLatex(text, options) {
@@ -496,6 +547,7 @@
         var paragraphs = !!(options && options.paragraphs);
         if (options && options.figures && !options._figureQueueReady) {
             figureQueue = options.figures.slice();   // recursive calls reuse the queue
+            figureFloat = options.figureFloat === "right";
             options._figureQueueReady = true;
         }
         var lines = [];
@@ -553,8 +605,9 @@
                 if (table) {
                     var body = part.text.replace(/^\s*\\begin\{(?:tabular|array)\}\{([^}]*)\}/, "")
                                         .replace(/\\end\{(?:tabular|array)\}\s*$/, "")
-                                        .replace(/\\hline/g, "");
-                    fragment.appendChild(buildTabular(body, RegExp.$1));
+                                        .replace(/\\hline/g, "").replace(/\\cline\{[^}]*\}/g, "");
+                    fragment.appendChild(buildTabular(body, RegExp.$1,
+                        typeof tableColors === "function" ? tableColors() : null));
                     line = null;
                 } else if (matrix) {
                     var wrap = { pmatrix: ["(", ")"], bmatrix: ["[", "]"], matrix: ["", ""] }[matrix[1]];
@@ -593,7 +646,25 @@
                 segments.forEach(function (segment, index) {
                     if (!segment) return;
                     var citation = /^\s*\\fonte\{([\s\S]*)\}\s*$/.exec(segment);
-                    if (index > 0 && !citation) newLine();
+                    var textoHead = /^\s*(TEXTO\s+(?:[IVXLC]+|\d+)|Texto\s+\d+)\s*$/.exec(segment);
+                    if (index > 0 && /^\s*-\s+\S/.test(segment)) {
+                        line = null;                 // break, without leaving an empty line behind
+                        var li = document.createElement("div");
+                        li.className = "tex-dash";
+                        li.appendChild(renderLatex(segment.replace(/^\s*-\s+/, ""), options));
+                        fragment.appendChild(li);
+                        line = null;
+                        return;
+                    }
+                    if (index > 0 && !citation && !textoHead) newLine();
+                    if (textoHead) {
+                        var head = document.createElement("div");
+                        head.className = "tex-texto";
+                        head.textContent = segment.trim();
+                        fragment.appendChild(head);
+                        line = null;
+                        return;
+                    }
                     if (citation) {
                         var source = document.createElement("div");
                         source.className = "tex-source";
@@ -624,7 +695,10 @@
         return fragment;
     }
 
-    window.renderLatex = renderLatex;
+        var currentTableColors = null;
+    window.setTableColors = function (colors) { currentTableColors = colors; };
+    window.tableColors = function () { return currentTableColors; };
+window.renderLatex = renderLatex;
     window.renderLatexHTML = function (text, options) {
         var box = document.createElement("div");
         box.appendChild(renderLatex(text, options));

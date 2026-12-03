@@ -106,16 +106,19 @@ function renderAlternatives(panel, question) {
             const label = elem("span", "tex-label");
             label.appendChild(renderLatex(tex));
             button.appendChild(label);
-        } else if (mapped.length) {
-            button.appendChild(elem("span", "tex-label", letter + ")"));
-            const shot = document.createElement("img");
-            shot.className = "alt-figure";
-            shot.src = mapped[lettered.indexOf(letter)];
-            shot.alt = "Alternativa " + letter;
-            shot.loading = "lazy";
-            button.appendChild(shot);
         } else {
-            button.appendChild(elem("span", text ? "" : "empty", text || "(alternativa na imagem)"));
+            const shotSrc = (question.alt_images && question.alt_images[letter])
+                || (mapped.length ? mapped[lettered.indexOf(letter)] : null);
+            if (shotSrc) {
+                const shot = document.createElement("img");
+                shot.className = "alt-figure";
+                shot.src = shotSrc;
+                shot.alt = "Alternativa " + letter;
+                shot.loading = "lazy";
+                button.appendChild(shot);
+            } else {
+                button.appendChild(elem("span", text ? "" : "empty", text || "(alternativa na imagem)"));
+            }
         }
         if (crossed[letter]) button.classList.add("crossed");
         button.addEventListener("contextmenu", function (event) {
@@ -135,7 +138,7 @@ function renderAlternatives(panel, question) {
         list.appendChild(button);
     });
     panel.appendChild(list);
-    if (altFigures.length) {
+    if (altFigures.length && !mapped.length && !question.alt_images) {
         // letters unknown: still show the crops rather than dropping content
         const rest = elem("div", "alt-figures");
         altFigures.forEach(function (src) {
@@ -376,9 +379,11 @@ function renderPanel() {
         // artwork the markers did not consume either belongs to the graph
         // alternatives or, failing a letter mapping, follows the statement
         altFigures = letteredCount ? leftover : [];
+        setTableColors(question.tex_complete ? (question.table_colors || null) : null);
         body.appendChild(renderLatex(question.tex_statement, {
             paragraphs: true,
             figures: inline,
+            figureFloat: question.figure_float,
             figureTail: false
         }));
         if (leftover.length && !altFigures.length) {
